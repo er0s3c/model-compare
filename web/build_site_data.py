@@ -1758,6 +1758,47 @@ def _validate_rows(name, rows, *, allow_empty) -> None:
             )
 
 
+def catalog_summary(catalog, priorities, schedules=()):
+    """Only ship the pieces needed by unopened rows, once per visible ID."""
+    ids = {row["model"] for rows in priorities.values() for row in rows}
+    ids.update(deal["model"] for deal in schedules)
+    hints = {}
+    for entry in catalog["models"] + catalog.get("filtered", []):
+        model = entry["id"]
+        if model not in ids:
+            continue
+        cue = {}
+        unlabeled = (entry.get("reasoning") or {}).get("aa_unlabeled")
+        if unlabeled:
+            cue["reasoning"] = {"aa_unlabeled": unlabeled}
+        if (entry.get("annotations") or {}).get("baseline_context_below_catalog"):
+            # Keep exactly the inputs used by endpointRows to disambiguate
+            # live providers with the same tag, precision or tier price.
+            cue["annotations"] = {"baseline_context_below_catalog": True}
+            for field in ("default_precision", "baseline_precision"):
+                if field in entry:
+                    cue[field] = entry[field]
+            order = ((entry.get("steering") or {}).get("provider") or {}).get("order")
+            if order:
+                cue["steering"] = {"provider": {"order": order[:1]}}
+            price = entry["pricing"]
+            cue["pricing"] = {
+                key: price[key] for key in ("input_per_1m", "output_per_1m", "base")
+                if key in price
+            }
+            cue["endpoints"] = [
+                {
+                    key: ep.get(key) for key in (
+                        "tag", "status", "quantization", "context_length", "pricing"
+                    )
+                }
+                for ep in entry["endpoints"]
+            ]
+        if cue:
+            hints[model] = cue
+    return {"generated_at": catalog["generated_at"], "hints": hints}
+
+
 def build_data(
     best,
     priorities,
@@ -1975,6 +2016,8 @@ def main(argv=None) -> int:
         help="raw model_compare.py --catalog --no-zdr output; validated and "
         "used as the All-providers row ordering authority",
     )
+    parser.add_argument("--all-catalog-file", help="All-models ZDR catalog")
+    parser.add_argument("--nonzdr-all-catalog-file", help="All-models All-providers catalog")
     parser.add_argument(
         "--nonzdr-all-priority",
         action="append",
@@ -2080,6 +2123,22 @@ def main(argv=None) -> int:
             all_priorities=all_priorities or None,
             nonzdr_all_priorities=nonzdr_all_priorities or None,
         )
+        if catalog is not None:
+            summaries = data["catalogs"] = {
+                "catalog.json": catalog_summary(catalog, data["priorities"], data["schedules"])
+            }
+            if nonzdr_catalog is not None:
+                summaries["catalog-nonzdr.json"] = catalog_summary(
+                    nonzdr_catalog, data["priorities_nonzdr"]
+                )
+            for filename, path, block in (
+                ("catalog-unscored.json", args.all_catalog_file, "priorities_all"),
+                ("catalog-unscored-nonzdr.json", args.nonzdr_all_catalog_file, "priorities_nonzdr_all"),
+            ):
+                if path:
+                    variant = _load_json_strict(path)
+                    validate_catalog(variant)
+                    summaries[filename] = catalog_summary(variant, data.get(block, {}))
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

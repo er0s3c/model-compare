@@ -10,20 +10,12 @@
       };
       var data = null;
       var historyData = null;
-      var catalogData = null;
-      var nonZdrCatalogData = null;
-      var allCatalogData = null;
-      var allNonZdrCatalogData = null;
-      var nonZdrState = "idle";
-      var nonZdrPromise = null;
-      var allState = { zdr: "idle", all: "idle" };
-      var allPromise = { zdr: null, all: null };
+      var catalogs = new WeakMap();
       var endpointExpanded = {};
       var pendingRowFocus = null;
       // Artifact failures compose into one status line (renderStatus) so
       // the catalog catch can't clobber a data.json error.
       var dataError = null;
-      var catalogError = false;
       var current = "balanced";
       // Table layout: "expert" (default, all 13 columns) or "simple" (the
       // 8-column summary). Persisted via the consent-first preference
@@ -436,24 +428,28 @@
         );
       }
 
-      function findCatalogEntry(modelId) {
-        if (qualityView === "all" && hasAllBlock()) {
-          return findEntryIn(allCatalogData, modelId);
-        }
-        return findEntryIn(catalogData, modelId);
+      function catalogUrl() {
+        var all = qualityView === "all" && hasAllBlock();
+        return "catalog" + (all ? "-unscored" : "") +
+          (mode === "all" ? "-nonzdr" : "") + ".json";
       }
 
-      function findNonZdrEntry(modelId) {
-        if (qualityView === "all" && hasAllBlock()) {
-          return findEntryIn(allNonZdrCatalogData, modelId);
-        }
-        return findEntryIn(nonZdrCatalogData, modelId);
+      // A replaced table snapshot must never inherit a prior request or join.
+      function catalogSlot(url) {
+        if (!data) return {};
+        if (!catalogs.has(data)) catalogs.set(data, Object.create(null));
+        var slots = catalogs.get(data);
+        if (!slots[url]) slots[url] = { state: "idle" };
+        return slots[url];
       }
 
       function findModeEntry(modelId) {
-        return mode === "zdr"
-          ? findCatalogEntry(modelId)
-          : findNonZdrEntry(modelId);
+        return findEntryIn(catalogSlot(catalogUrl()).doc, modelId);
+      }
+
+      function rowHint(url, id) {
+        var summary = data && data.catalogs && data.catalogs[url];
+        return summary && summary.hints && summary.hints[id];
       }
 
       function rowsFor(priority) {
@@ -480,73 +476,44 @@
         });
       }
 
-      // One fetch at a time, started only by the mode switch or an explicit
-      // row click -- never by detailFor/render. A failed fetch is retried by
-      // the next row click.
-      function loadNonZdrCatalog() {
-        if (nonZdrPromise) return nonZdrPromise;
-        nonZdrState = "loading";
-        nonZdrPromise = fetch("catalog-nonzdr.json", { cache: "no-cache" })
-          .then(function (resp) {
-            if (!resp.ok) throw new Error("http " + resp.status);
-            return resp.json();
+      function loadCatalog() {
+        var snapshot = data;
+        var url = catalogUrl();
+        var slot = catalogSlot(url);
+        if (slot.promise) return slot.promise;
+        var summary = snapshot.catalogs && snapshot.catalogs[url];
+        var expected = summary ? summary.generated_at :
+          url === "catalog.json" ? snapshot.generated_at : null;
+        slot.state = "loading";
+        slot.promise = fetch(url, { cache: "no-cache" })
+          .then(function (response) {
+            if (!response.ok) throw new Error("HTTP " + response.status);
+            return response.json();
           })
           .then(function (doc) {
-            nonZdrCatalogData = doc;
-            nonZdrState = "ready";
-            renderStatus();
-            if (data) render();
+            if (!expected || !doc || doc.generated_at !== expected ||
+                !Array.isArray(doc.models) || !doc.parameters ||
+                doc.parameters.zdr_required !== (url.indexOf("nonzdr") === -1) ||
+                doc.parameters.allow_unscored !== (url.indexOf("unscored") !== -1)) {
+              throw new Error("Unexpected catalog snapshot or view");
+            }
+            slot.doc = doc;
+            slot.state = "ready";
           })
           .catch(function () {
-            nonZdrState = "failed";
-            nonZdrPromise = null;
-            renderStatus();
-            if (data) render();
-          });
-        return nonZdrPromise;
-      }
-
-      function loadAllCatalog() {
-        var key = mode === "zdr" ? "zdr" : "all";
-        if (allPromise[key]) return allPromise[key];
-        var url =
-          key === "zdr"
-            ? "catalog-unscored.json"
-            : "catalog-unscored-nonzdr.json";
-        allState[key] = "loading";
-        allPromise[key] = fetch(url, { cache: "no-cache" })
-          .then(function (resp) {
-            if (!resp.ok) throw new Error("http " + resp.status);
-            return resp.json();
+            slot.state = "failed";
+            slot.promise = null;
           })
-          .then(function (doc) {
-            if (key === "zdr") allCatalogData = doc;
-            else allNonZdrCatalogData = doc;
-            allState[key] = "ready";
+          .then(function () {
+            if (data !== snapshot || catalogUrl() !== url) return;
+            var active = document.activeElement;
+            if (active && active.dataset && active.dataset.model) {
+              pendingRowFocus = active.dataset.model;
+            }
             renderStatus();
-            if (data && qualityView === "all") render();
-          })
-          .catch(function () {
-            allState[key] = "failed";
-            allPromise[key] = null;
-            renderStatus();
-            if (data && qualityView === "all") render();
+            render();
           });
-        return allPromise[key];
-      }
-
-      // A persisted All mode is restored before data.json lands; the lazy
-      // catalog fetch must start as soon as the rows exist, not wait for a
-      // row click (which would leave every detail cell degraded).
-      function loadRestoredNonZdrMode() {
-        if (
-          data &&
-          mode === "all" &&
-          nonzdrAvailable() &&
-          nonZdrState === "idle"
-        ) {
-          loadNonZdrCatalog();
-        }
+        return slot.promise;
       }
 
       function rowIsRanked(row) {
@@ -590,7 +557,7 @@
       function setQualityView(next) {
         if (next === qualityView) return;
         qualityView = next;
-        if (next === "all") loadAllCatalog();
+        endpointExpanded = {};
         applyQuality();
         renderStatus();
         if (data) render();
@@ -639,16 +606,8 @@
         // prompt for a mode that did not change.
         if (next === mode) return;
         mode = next;
-        if (
-          mode === "all" &&
-          (nonZdrState === "idle" || nonZdrState === "failed")
-        ) {
-          loadNonZdrCatalog();
-        }
+        endpointExpanded = {};
         applyMode();
-        if (qualityView === "all" && (!data || qualityAllAvailable())) {
-          loadAllCatalog();
-        }
         if (consentGranted()) {
           writeModeCookie();
         } else if (shouldAskForConsent()) {
@@ -1567,19 +1526,17 @@
           }
           var tier = tierCellData(row);
           var entry = findModeEntry(row.model);
-          // data.json drops the nested reasoning block (it stays lean); the
-          // depth table and the DEPTH/QUAL hints join it back from the
-          // catalog entry looked up above.
+          var hint = entry || rowHint(catalogUrl(), row.model);
           var depthRow = Object.assign(
             {},
             row,
-            entry && entry.reasoning ? { reasoning: entry.reasoning } : {},
+            hint && hint.reasoning ? { reasoning: hint.reasoning } : {},
           );
           var hasUnlabeled =
             finiteNumber(row.quality_index) === null &&
             unlabeledRecord(depthRow) !== null;
           var precTooltip = fmtQuantTooltip(row);
-          var ctxCaveat = fmtCtxCaveat(entry, row);
+          var ctxCaveat = fmtCtxCaveat(hint, row);
           var qualityTip = qualityTooltip(depthRow);
           var depthTip = depthTooltip(depthRow);
           var score = finiteNumber(row.quality_index);
@@ -1660,97 +1617,28 @@
           tr.tabIndex = 0;
           tr.dataset.model = row.model;
           tr.setAttribute("role", "button");
-          var allDetail =
-            qualityView === "all" && hasAllBlock();
-          var detailKey = mode === "zdr" ? "zdr" : "all";
-          var detailReady = allDetail
-            ? mode === "zdr"
-              ? allCatalogData !== null
-              : allNonZdrCatalogData !== null
-            : mode === "zdr" || nonZdrState === "ready";
-          if (!detailReady) tr.setAttribute("aria-disabled", "true");
-          tr.setAttribute(
-            "aria-expanded",
-            endpointExpanded[row.model] ? "true" : "false"
-          );
-          tr.addEventListener("click", function () {
+          var slot = catalogSlot(catalogUrl());
+          tr.setAttribute("aria-expanded", endpointExpanded[row.model] ? "true" : "false");
+          function toggleDetail() {
             pendingRowFocus = row.model;
-            if (!detailReady) {
-              endpointExpanded[row.model] = true;
-              if (allDetail) {
-                if (
-                  allState[detailKey] === "idle" ||
-                  allState[detailKey] === "failed"
-                ) {
-                  loadAllCatalog();
-                }
-              } else if (mode === "all") {
-                if (nonZdrState === "idle" || nonZdrState === "failed") {
-                  loadNonZdrCatalog();
-                }
-              }
-              render();
-              return;
-            }
-            endpointExpanded[row.model] = !endpointExpanded[row.model];
+            endpointExpanded[row.model] = slot.state === "failed" || !endpointExpanded[row.model];
+            if (endpointExpanded[row.model]) loadCatalog();
+            renderStatus();
             render();
-          });
+          }
+          tr.addEventListener("click", toggleDetail);
           tr.addEventListener("keydown", function (ev) {
             if (ev.key !== "Enter" && ev.key !== " ") return;
             if (ev.key === " ") ev.preventDefault();
-            pendingRowFocus = row.model;
-            if (!detailReady) {
-              endpointExpanded[row.model] = true;
-              if (allDetail) {
-                if (
-                  allState[detailKey] === "idle" ||
-                  allState[detailKey] === "failed"
-                ) {
-                  loadAllCatalog();
-                }
-              } else if (mode === "all") {
-                if (nonZdrState === "idle" || nonZdrState === "failed") {
-                  loadNonZdrCatalog();
-                }
-              }
-              render();
-              return;
-            }
-            endpointExpanded[row.model] = !endpointExpanded[row.model];
-            render();
+            toggleDetail();
           });
           els.tbody.appendChild(tr);
           if (endpointExpanded[row.model]) {
-            if (entry) {
-              els.tbody.appendChild(depthDetailRow(entry, true));
-              els.tbody.appendChild(endpointRow(entry, true));
-            } else if (allDetail) {
-              var allStep = allState[detailKey];
-              if (allStep === "idle") loadAllCatalog();
-              els.tbody.appendChild(
-                detailNoteRow(
-                  allStep === "idle" || allStep === "loading"
-                    ? "Loading provider detail…"
-                    : "Provider detail unavailable.",
-                )
-              );
-            } else if (mode === "zdr" && !catalogData && !catalogError) {
-              els.tbody.appendChild(detailNoteRow("Loading provider detail…"));
-            } else if (mode === "zdr") {
-              // Keep the artifact-failure and join-miss messages distinct;
-              // they already exist in the row builders and are covered by
-              // their own tests, so route through them instead of a generic
-              // placeholder.
-              els.tbody.appendChild(depthDetailRow(null, Boolean(catalogData)));
-              els.tbody.appendChild(endpointRow(null, Boolean(catalogData)));
+            if (slot.doc || slot.state === "failed") {
+              els.tbody.appendChild(depthDetailRow(entry, Boolean(slot.doc)));
+              els.tbody.appendChild(endpointRow(entry, Boolean(slot.doc)));
             } else {
-              els.tbody.appendChild(
-                detailNoteRow(
-                  mode === "all" && nonZdrState === "loading"
-                    ? "Loading provider detail…"
-                    : "Provider detail unavailable.",
-                )
-              );
+              els.tbody.appendChild(detailNoteRow("Loading provider detail…"));
             }
           }
         });
@@ -1794,7 +1682,8 @@
           // Null-guarded: the validator requires sched_note, but a
           // hand-edited catalog must not throw into the fetch .catch.
           var note = deal.sched_note ? String(deal.sched_note) : "";
-          var entry = findEntryIn(catalogData, deal.model);
+          var entry = rowHint("catalog.json", deal.model) ||
+            findEntryIn(catalogSlot("catalog.json").doc, deal.model);
           var dealWithReasoning = Object.assign(
             {},
             deal,
@@ -1909,22 +1798,10 @@
         if (dataError !== null) {
           parts.push("Could not load data.json: " + dataError);
         }
-        if (catalogError) {
-          parts.push("endpoint details unavailable (catalog fetch failed)");
-        }
-        if (nonZdrState === "failed") {
-          parts.push(
-            "All-providers details unavailable (catalog-nonzdr fetch failed)",
-          );
-        }
-        if (
-          qualityView === "all" &&
-          hasAllBlock() &&
-          allState[mode === "zdr" ? "zdr" : "all"] === "failed"
-        ) {
-          parts.push(
-            "All-model details unavailable (catalog-unscored fetch failed)",
-          );
+        var url = catalogUrl();
+        if (catalogSlot(url).state === "failed") {
+          parts.push("Details unavailable (" + url.slice(0, -5) +
+            " fetch failed). Open a row to retry or refresh for the latest rankings.");
         }
         if (!parts.length) {
           els.status.textContent = "";
@@ -2071,7 +1948,6 @@
             data = payload;
             renderFooter(data);
             render();
-            loadRestoredNonZdrMode();
           })
           .catch(function (err) {
             dataError = err.message;
@@ -2098,30 +1974,6 @@
             if (payload && payload.sections) renderHighlights(payload.sections);
           })
           .catch(function () {});
-
-        // catalog.json is a separate artifact: a failure must never block
-        // the data.json table (degraded mode), just surface a one-line
-        // notice and leave the per-model disclosure empty.
-        // Tradeoff / TODO(lazy-catalog): catalog.json stays eager on initial
-        // ZDR load because initial render() and renderDeals() read
-        // entry.annotations.baseline_context_below_catalog + baseline endpoint
-        // context for CTX caveats (fmtCtxCaveat) and entry.reasoning.aa_unlabeled
-        // for QUAL tooltips / "- · unknown" badges. Making catalog.json lazy
-        // without first adding those slim summary fields to data.json (schema
-        // bump) or a slim detail index would degrade initial CTX/QUAL tooltips.
-        fetch("catalog.json", { cache: "no-cache" })
-          .then(function (r) {
-            if (!r.ok) throw new Error("HTTP " + r.status);
-            return r.json();
-          })
-          .then(function (payload) {
-            catalogData = payload;
-            render();
-          })
-          .catch(function () {
-            catalogError = true;
-            renderStatus();
-          });
       }
 
       init();

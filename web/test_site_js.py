@@ -236,7 +236,7 @@ def test_site_references_the_external_assets():
     # code (the hand-marked JSON highlighting is markup, not script).
     html = SITE_HTML.read_text()
     assert '<link rel="stylesheet" href="style.css?v=0.8.0-12" />' in html
-    assert '<script src="app.js?v=0.8.0-14" defer></script>' in html
+    assert '<script src="app.js?v=0.8.0-15" defer></script>' in html
     assert "style-src 'self'" in html
     assert "script-src 'self'" in html
     assert "unsafe-inline" not in html
@@ -1936,14 +1936,14 @@ def test_render_unlabeled_row_expert_simple_and_degraded():
         "(function () {"
         f" data = {json.dumps(data_fix)};"
         ' qualityView = "all";'
-        " allCatalogData = null;"
+        " catalogSlot('catalog-unscored.json').doc = null;"
         ' view = "expert"; render();'
         " var degExp = els.tbody.children[0];"
         " els.tbody.children = [];"
         ' view = "simple"; render();'
         " var degSim = els.tbody.children[0];"
         " els.tbody.children = [];"
-        f" allCatalogData = {json.dumps(catalog_fix)};"
+        f" catalogSlot('catalog-unscored.json').doc = {json.dumps(catalog_fix)};"
         ' view = "expert"; render();'
         " var exp = els.tbody.children[0];"
         " els.tbody.children = [];"
@@ -2020,12 +2020,12 @@ def test_render_deals_joins_catalog_models_and_filtered_for_unlabeled():
         "(function () {"
         f" data = {json.dumps(deals_fix)};"
         " var dealsBody = document.getElementById('deals-tbody');"
-        " catalogData = null;"
+        " catalogSlot('catalog.json').doc = null;"
         " renderDeals();"
         " var degText = dealsBody.children[0].children[3].textContent;"
         " var degTip = dealsBody.children[0].children[3].title;"
         " dealsBody.children = [];"
-        f" catalogData = {json.dumps(catalog_fix)};"
+        f" catalogSlot('catalog.json').doc = {json.dumps(catalog_fix)};"
         " renderDeals();"
         " var r0 = dealsBody.children[0].children[3];"
         " var r1 = dealsBody.children[1].children[3];"
@@ -2126,7 +2126,7 @@ def test_render_expanded_row_shows_depth_before_endpoints():
     out = run_js(
         "(function () {"
         f" data = {json.dumps(data_fix)};"
-        f" catalogData = {json.dumps(catalog_fix)};"
+        f" catalogSlot('catalog.json').doc = {json.dumps(catalog_fix)};"
         " endpointExpanded['m/x'] = true;"
         " render();"
         " var kids = els.tbody.children;"
@@ -2187,7 +2187,7 @@ def test_render_quality_cell_shows_one_quality_value_and_effort():
     out = run_js(
         "(function () {"
         f" data = {json.dumps(data_fix)};"
-        f" catalogData = {json.dumps(catalog_fix)};"
+        f" catalogSlot('catalog.json').doc = {json.dumps(catalog_fix)};"
         ' view = "expert"; render();'
         " var expert = els.tbody.children[0];"
         " var quality = expert.children[4];"
@@ -2486,21 +2486,25 @@ def test_cookie_dialog_is_not_declared_modal():
     assert 'aria-modal="true"' not in html
 
 
-def test_restored_all_mode_loads_nonzdr_catalog():
-    out = run_js(
-        "(function () {"
-        "  data = { priorities_nonzdr: { balanced: [{ model: 'acme/a' }] } };"
-        "  mode = 'all';"
-        "  nonZdrState = 'idle';"
-        "  var calls = 0;"
-        "  var real = loadNonZdrCatalog;"
-        "  loadNonZdrCatalog = function () { calls += 1; };"
-        "  loadRestoredNonZdrMode();"
-        "  loadNonZdrCatalog = real;"
-        "  return calls;"
-        "})()"
-    )
-    assert out == 1
+def test_restored_mode_defers_details_until_open():
+    program = STUBS_JS.read_text() + """
+    document.cookie = 'model-compare-view=expert';
+    document.cookie = 'model-compare-mode=all';
+    var calls = [];
+    fetch = async function (url) {
+      calls.push(url);
+      return {ok: true, json: async () => ({
+        generated_at: "2026-12-14T00:00:00Z",
+        priorities_nonzdr: {balanced: [{model: "m/x", score: 1, input_usd_per_m: 1, output_usd_per_m: 2, context_tokens: 512, age_days: 1}]},
+        schedules: []
+      })};
+    };
+    """ + SCRIPT_JS.read_text() + """
+    setImmediate(() => console.log(JSON.stringify([mode, calls])));
+    """
+    assert _run_program(program, "restored consent") == [
+        "all", ["data.json", "history.json", "highlights.json"]
+    ]
 
 
 def test_row_keyboard_toggle_restores_focus():
@@ -2541,7 +2545,7 @@ def test_missing_entry_discloses_catalog_failure():
         "    output_usd_per_m: 2, discount_pct: '--', prec: 'fp8',"
         "    context_tokens: 1000000, age_days: 1, score: 0.5,"
         "    zdr_status: 'strict' }] }, schedules: [] };"
-        "  catalogData = null; catalogError = true; mode = 'zdr';"
+        "  catalogSlot('catalog.json').doc = null; catalogSlot('catalog.json').state = 'failed'; mode = 'zdr';"
         "  endpointExpanded = { 'acme/a': true };"
         "  render();"
         "  return els.tbody.children[1].children[0].textContent;"
@@ -2558,7 +2562,7 @@ def test_missing_entry_while_catalog_loads_says_loading():
         "    output_usd_per_m: 2, discount_pct: '--', prec: 'fp8',"
         "    context_tokens: 1000000, age_days: 1, score: 0.5,"
         "    zdr_status: 'strict' }] }, schedules: [] };"
-        "  catalogData = null; catalogError = false; mode = 'zdr';"
+        "  catalogSlot('catalog.json').doc = null; catalogSlot('catalog.json').state = 'loading'; mode = 'zdr';"
         "  endpointExpanded = { 'acme/a': true };"
         "  render();"
         "  return els.tbody.children[1].children[0].textContent;"
@@ -2942,7 +2946,7 @@ def test_every_page_has_the_tight_csp():
 
 def test_pages_load_only_the_scripts_they_need():
     index = (SITE_DIR / "index.html").read_text()
-    assert '<script src="app.js?v=0.8.0-14" defer></script>' in index
+    assert '<script src="app.js?v=0.8.0-15" defer></script>' in index
     assert "copy.js" not in index
     assert "Weekly highlights" in index
     assert "<h3>News from OpenRouter</h3>" in index
@@ -3067,16 +3071,16 @@ def test_all_detail_does_not_use_a_ranked_filtered_stub():
     expr = """
     (function () {
       data = {priorities_all: {balanced: [{model: "m/x"}]}};
-      catalogData = {
+      catalogSlot('catalog.json').doc = {
         models: [],
         filtered: [{id: "m/x", name: "stub", reasons: ["no quality"]}]
       };
-      allCatalogData = null;
+      catalogSlot('catalog-unscored.json').doc = null;
       mode = "zdr";
       qualityView = "all";
-      var before = findCatalogEntry("m/x");
-      allCatalogData = {models: [{id: "m/x", name: "real"}], filtered: []};
-      var after = findCatalogEntry("m/x");
+      var before = findModeEntry("m/x");
+      catalogSlot('catalog-unscored.json').doc = {models: [{id: "m/x", name: "real"}], filtered: []};
+      var after = findModeEntry("m/x");
       return {before: before === null, after: after && after.name};
     })()
     """
@@ -3089,7 +3093,7 @@ def test_all_failure_notice_clears_when_leaving_the_view():
       data = {priorities_all: {balanced: [{model: "m/x"}]}};
       mode = "zdr";
       qualityView = "all";
-      allState.zdr = "failed";
+      catalogSlot(catalogUrl()).state = "failed";
       renderStatus();
       var failed = els.status.textContent;
       setQualityView("ranked");
@@ -3301,7 +3305,7 @@ def test_mode_switch_hidden_when_nonzdr_empty():
     assert out is True
 
 
-def test_nonzdr_catalog_fetched_once_on_repeated_flips():
+def test_nonzdr_catalog_not_fetched_on_repeated_flips():
     row = dict(MODE_ROW, model="m/all")
     data_fix = {
         "priorities": {"balanced": []},
@@ -3319,7 +3323,7 @@ def test_nonzdr_catalog_fetched_once_on_repeated_flips():
         " return calls;"
         "})()"
     )
-    assert out == 1
+    assert out == 0
 
 
 def test_early_render_keeps_the_stored_all_mode():
@@ -3380,8 +3384,8 @@ def test_mode_cookie_written_only_after_consent():
 def test_find_mode_entry_uses_the_mode_catalog():
     out = run_js(
         "(function () {"
-        ' catalogData = {models: [{id: "m/x", tag: "zdr"}]};'
-        ' nonZdrCatalogData = {models: [{id: "m/x", tag: "all"}]};'
+        ' data = {}; catalogSlot("catalog.json").doc = {models: [{id: "m/x", tag: "zdr"}]};'
+        ' catalogSlot("catalog-nonzdr.json").doc = {models: [{id: "m/x", tag: "all"}]};'
         ' mode = "zdr"; var a = findModeEntry("m/x").tag;'
         ' mode = "all"; var b = findModeEntry("m/x").tag;'
         " return {zdr: a, all: b};"
@@ -3422,7 +3426,7 @@ def test_consent_accepts_any_stored_view():
     assert out is True
 
 
-def test_loader_retries_after_failure_on_a_flip():
+def test_failed_load_does_not_retry_on_a_flip():
     row = dict(MODE_ROW, model="m/all")
     data_fix = {
         "priorities": {"balanced": []},
@@ -3435,13 +3439,13 @@ def test_loader_retries_after_failure_on_a_flip():
         " var calls = 0;"
         " var realFetch = fetch;"
         " fetch = function () { calls += 1; return Promise.reject(new Error('x')); };"
-        ' nonZdrState = "failed"; nonZdrPromise = null;'
+        ' catalogSlot("catalog-nonzdr.json").state = "failed";'
         ' setMode("all");'
         " fetch = realFetch;"
         " return calls;"
         "})()"
     )
-    assert out == 1
+    assert out == 0
 
 
 def test_rows_for_tolerates_v3_data_json():
@@ -3515,9 +3519,9 @@ def test_first_all_row_click_starts_load_and_expands():
     out = run_js(
         "(function () {"
         f" data = {json.dumps(data_fix)};"
-        " mode = 'all'; nonZdrState = 'idle'; nonZdrPromise = null; render();"
+        " mode = 'all'; catalogSlot(catalogUrl()).state = 'idle'; render();"
         " els.tbody.children[0].dispatchEvent('click');"
-        " return {expanded: endpointExpanded['m/all'], state: nonZdrState};"
+        " return {expanded: endpointExpanded['m/all'], state: catalogSlot(catalogUrl()).state};"
         "})()"
     )
     assert out["expanded"] is True
@@ -3534,12 +3538,12 @@ def test_failed_all_row_click_retries_the_load():
     out = run_js(
         "(function () {"
         f" data = {json.dumps(data_fix)};"
-        " mode = 'all'; nonZdrState = 'failed'; nonZdrPromise = null;"
+        " mode = 'all'; catalogSlot(catalogUrl()).state = 'failed';"
         " var calls = 0; var realFetch = fetch;"
         " fetch = function () { calls += 1; return Promise.reject(new Error('x')); };"
         " render(); els.tbody.children[0].dispatchEvent('click');"
         " fetch = realFetch;"
-        " return {calls: calls, state: nonZdrState, expanded: endpointExpanded['m/all']};"
+        " return {calls: calls, state: catalogSlot(catalogUrl()).state, expanded: endpointExpanded['m/all']};"
         "})()"
     )
     assert out == {"calls": 1, "state": "loading", "expanded": True}
@@ -3555,7 +3559,7 @@ def test_loading_all_row_click_expands_without_refetch():
     out = run_js(
         "(function () {"
         f" data = {json.dumps(data_fix)};"
-        " mode = 'all'; nonZdrState = 'loading'; nonZdrPromise = {};"
+        " mode = 'all'; catalogSlot(catalogUrl()).state = 'loading'; catalogSlot(catalogUrl()).promise = {};"
         " var calls = 0; var realFetch = fetch;"
         " fetch = function () { calls += 1; return Promise.reject(new Error('x')); };"
         " render(); els.tbody.children[0].dispatchEvent('click');"
@@ -3576,7 +3580,7 @@ def test_space_on_loading_all_row_expands_and_prevents_scroll():
     out = run_js(
         "(function () {"
         f" data = {json.dumps(data_fix)};"
-        " mode = 'all'; nonZdrState = 'loading'; nonZdrPromise = {};"
+        " mode = 'all'; catalogSlot(catalogUrl()).state = 'loading'; catalogSlot(catalogUrl()).promise = {};"
         " var prevented = false; render();"
         " els.tbody.children[0].dispatchEvent('keydown', {key: ' ',"
         "   preventDefault: function () { prevented = true; }});"
@@ -3589,9 +3593,9 @@ def test_space_on_loading_all_row_expands_and_prevents_scroll():
 def test_nonzdr_failure_surfaces_in_status_and_success_clears_it():
     out = run_js(
         "(function () {"
-        " nonZdrState = 'failed'; renderStatus();"
+        " data = {}; mode = 'all'; catalogSlot(catalogUrl()).state = 'failed'; renderStatus();"
         " var failed = {hidden: els.status.hidden, text: els.status.textContent};"
-        " nonZdrState = 'ready'; renderStatus();"
+        " catalogSlot(catalogUrl()).state = 'ready'; renderStatus();"
         " return {failed: failed, hidden: els.status.hidden, text: els.status.textContent};"
         "})()"
     )
@@ -3845,3 +3849,103 @@ def test_endpoint_rows_uses_quoted_precision_for_duplicate_live_tag():
     ).replace("quantization: 'fp8'", "quantization: 'unknown'")
     out = run_js(f"endpointRows({unknown_entry})")
     assert [r["isBaseline"] for r in out] == [False, True]
+
+
+def test_catalog_loads_once_per_view_and_ignores_superseded_snapshots():
+    program = STUBS_JS.read_text() + SCRIPT_JS.read_text() + """
+    (async function () {
+      const assert = require("node:assert/strict");
+      const row = {model: "m/a", score: 1, quality_index: null, input_usd_per_m: 1, output_usd_per_m: 2, context_tokens: 512, age_days: 1};
+      const block = {balanced: [row]};
+      data = {priorities: block, priorities_all: block, priorities_nonzdr: block,
+              priorities_nonzdr_all: block, schedules: [], catalogs: {}};
+      let calls = 0;
+      for (const providers of ["zdr", "all"]) {
+        for (const quality of ["ranked", "all"]) {
+          mode = providers;
+          qualityView = quality;
+          const url = catalogUrl();
+          const doc = {
+            generated_at: url + "-stamp", models: [{id: "m/a", url}],
+            parameters: {zdr_required: providers === "zdr", allow_unscored: quality === "all"}
+          };
+          data.catalogs[url] = {generated_at: doc.generated_at};
+          fetch = async name => {
+            assert.equal(name, url);
+            calls++;
+            return {ok: true, json: async () => doc};
+          };
+          const first = loadCatalog();
+          assert.equal(first, loadCatalog());
+          await first;
+          await loadCatalog();
+          assert.equal(findModeEntry("m/a").url, url);
+        }
+      }
+      assert.equal(calls, 4);
+      dataError = null; // init() ran against the harness's offline fetch stub.
+      const old = data;
+      data = {...old};
+      let release;
+      fetch = () => new Promise(resolve => { release = resolve; });
+      const pending = loadCatalog();
+      const url = catalogUrl();
+      mode = "zdr";
+      assert.equal(findModeEntry("m/a"), null);
+      const doc = {generated_at: old.catalogs[url].generated_at, models: [{id:"m/a"}],
+                   parameters: {zdr_required: false, allow_unscored: true}};
+      data = {...old};
+      release({ok:true, json:async () => doc});
+      await pending;
+      mode = "all";
+      assert.equal(findModeEntry("m/a"), null);
+      for (const response of [
+        {ok:false, status:502}, {ok:true, json:async () => JSON.parse("{")},
+        {ok:true, json:async () => ({...doc, generated_at:"stale"})},
+        {ok:true, json:async () => ({...doc, parameters:{zdr_required:false, allow_unscored:false}})}
+      ]) {
+        fetch = async () => response;
+        await loadCatalog();
+        assert.equal(catalogSlot(url).state, "failed");
+        assert.equal(findModeEntry("m/a"), null);
+        assert.ok(els.status.textContent.includes("retry"));
+      }
+      fetch = async () => ({ok:true, json:async () => doc});
+      await loadCatalog();
+      assert.equal(findModeEntry("m/a").id, "m/a");
+      assert.equal(els.status.hidden, true);
+      console.log("true");
+    })();
+    """
+    assert _run_program(program, "view/snapshot isolation and retry")
+
+
+def test_first_paint_cues_without_catalog():
+    import build_site_data as bsd
+
+    entry = {
+        "id": "m/x", "annotations": {"baseline_context_below_catalog": True},
+        "pricing": {}, "steering": {"provider": {"order": ["quoted"]}},
+        "endpoints": [{"tag": "quoted", "status": 0, "context_length": 64000}],
+        "reasoning": {"aa_unlabeled": {"index": 28.5}, "depths": []},
+    }
+    row = dict(SIMPLE_VIEW_ROW, quality_index=None, quality_effort=None, context_tokens=128000)
+    block = {"balanced": [row]}
+    summary = bsd.catalog_summary(
+        {"generated_at": "stamp", "models": [entry]}, block
+    )
+    assert summary["generated_at"] == "stamp"
+    assert "depths" not in summary["hints"]["m/x"]["reasoning"]
+    fixture = {"priorities_all": block, "schedules": [],
+               "catalogs": {"catalog-unscored.json": summary}}
+    out = run_js(
+        "(function(){"
+        f"data={json.dumps(fixture)}; qualityView='all'; render();"
+        "var cells=els.tbody.children[0].children;"
+        "return [cells[3].title, cells[4].title, cells[10].title,"
+        f" fmtCtxCaveat({json.dumps(entry)}, {json.dumps(row)})];"
+        "})()"
+    )
+    assert "without a reasoning-effort label" in out[0]
+    assert "28.5" in out[1]
+    assert out[2] and out[2] == out[3]

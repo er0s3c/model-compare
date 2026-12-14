@@ -111,3 +111,14 @@ defensively if a `data.json` carries an empty block. It is never subject to the
 ZDR pool's 5% fetch / 75% semantic wipe gates or to `check_best`. The site
 fetches it lazily on the first flip; `best.txt`, history, highlights, deals and
 the LiteLLM artifacts stay on the ZDR pool.
+
+### Picks detail loading
+
+The optional `catalogs` field in data.json maps each catalog filename to its
+own `generated_at` and a sparse `hints` map by exact model ID. It keeps
+quoted-context warnings and unlabeled measurements available before the
+first disclosure. Existing row and catalog contracts are unchanged.
+
+Opening a row fetches the catalog for that provider and quality view. Rows
+share requests within a snapshot. A different stamp or view leaves the
+table usable. Open the row again to retry, or refresh after a deployment.

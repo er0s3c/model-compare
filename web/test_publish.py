@@ -363,22 +363,26 @@ def test_build_site_pipeline_order_and_assembly(tmp_path, monkeypatch):
         for cmd in calls
         if Path(cmd[1]).name == "build_site_data.py" and "--validate-catalog" not in cmd
     )
-    assert bsd_cmd[2:14:2] == [
+    assert bsd_cmd[2:18:2] == [
         "--best-file",
         "--output",
         "--catalog-file",
         "--nonzdr-catalog-file",
+        "--all-catalog-file",
+        "--nonzdr-all-catalog-file",
         "--history-prev-file",
         "--highlights-file",
     ]
-    bsd_paths = [Path(p) for p in bsd_cmd[3:15:2]]
+    bsd_paths = [Path(p) for p in bsd_cmd[3:19:2]]
     scratch_dir = gh_paths[0].parent
     assert bsd_paths[0] == scratch_dir / "best.txt"
     assert bsd_paths[1] == scratch_dir / "data.json"
     assert bsd_paths[2] == scratch_dir / "catalog.json"
     assert bsd_paths[3] == scratch_dir / "catalog-nonzdr.json"
-    assert bsd_cmd[14:16] == ["--revision", STUB_REV]
-    tail = bsd_cmd[16:]
+    assert bsd_paths[4] == scratch_dir / "catalog-unscored.json"
+    assert bsd_paths[5] == scratch_dir / "catalog-unscored-nonzdr.json"
+    assert bsd_cmd[18:20] == ["--revision", STUB_REV]
+    tail = bsd_cmd[20:]
     priority_values = [tail[i + 1] for i, arg in enumerate(tail) if arg == "--priority"]
     nonzdr_values = [
         tail[i + 1] for i, arg in enumerate(tail) if arg == "--nonzdr-priority"
